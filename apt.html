@@ -190,6 +190,13 @@ footer{color:#9aa0a8;font-size:12px;text-align:center;padding:22px 0 12px}
 .mapview .st{fill:#fff;stroke:#c4ccd4;stroke-width:1;cursor:pointer;transition:all .15s}
 .mapview .st.sel{r:4.5;stroke:#191f28;stroke-width:2}
 .mapview .lbl{font-size:8px;fill:#b6bec8;text-anchor:middle;pointer-events:none;font-weight:600}
+/* 역 이름(12/14 동진매니저님 "역 이름 클릭 안 해도 나오게"): 확대 정도에 맞춰 서로·뱃지와 안 겹치는 것만(JS placeLabels).
+   글자 크기(--stlfs)는 JS 가 화면 px 에 맞춰 넣는다. 환승역은 진하게 */
+.mapview .stl{font-size:var(--stlfs,8.5px);font-weight:600;fill:#6b7684;stroke:#fff;stroke-width:calc(var(--stlfs,8.5px)*.3);stroke-linejoin:round;paint-order:stroke;pointer-events:none;display:none}
+.mapview .stl.x{fill:#333d4b;font-weight:700}
+.mapview .stl.on{display:inline}
+.mapview svg.hl .stl{opacity:.22}
+.mapview svg.hl .stlg.hot .stl{opacity:1}
 .mapview svg.hl .line{opacity:.1}
 .mapview svg.hl .st{opacity:.25}
 .mapview .line.hot{opacity:1;stroke-width:3.4}
@@ -505,8 +512,12 @@ select.fgu{border:1.5px solid #e3e8ef;border-radius:999px;padding:7px 13px;font-
   .split .mapwrap{flex:1 1 auto;min-height:0;width:100%;position:relative}
   .mapview svg{width:100%;height:100%;touch-action:none;display:block}
   .zoomctl{right:12px;bottom:14px;z-index:15}
-  .zoomctl #zin,.zoomctl #zout{display:none}       /* 모바일은 핀치줌 사용 → +/- 숨김(우측 무게 제거) */
-  .zoomctl #zreset{width:38px;height:38px;font-size:17px;opacity:.9}
+  /* ＋/－ 다시 보이게(12/14 동진매니저님 "모바일에서 확대 더 잘되게" — 두 손가락이 불편할 때·한 손 조작).
+     예전엔 핀치만 쓰라고 숨겼었다(우측 무게 제거) */
+  .zoomctl{gap:6px}
+  .zoomctl button{width:36px;height:36px;opacity:.94}
+  .zoomctl #zin,.zoomctl #zout{font-size:20px}
+  .zoomctl #zreset{font-size:17px}
   #card{width:70vw;max-width:290px}
   /* 바텀시트(접기/반/전체) */
   /* min-height:0 필수 — flex 아이템의 기본값(auto)은 '내용 높이'가 하한이라
@@ -1910,6 +1921,13 @@ const mk={}; svg.querySelectorAll('.mk').forEach(el=>mk[el.dataset.i]=el);
 // ── 확대/축소/이동 (레터박스 인식: viewBox는 서울 비율 고정, meet 변환으로 화면좌표 계산) ──
 const vb={x:0,y:0,w:VW,h:VH}, vt={x:0,y:0,w:VW,h:VH}, AR=VW/VH;
 let raf=0, vx=0, vy=0, momentum=false, MINW=VW/8, maxW=VW;
+// 최대 확대 = 화면 1px 에 지도 1/13칸(약 6m)까지 — 화면 크기와 상관없이 같은 '자세함'.
+// 예전엔 지도 폭 1/8 로 막아 폰(412px)에선 서울 화면의 약 4배가 끝이었다(12/14 동진매니저님 "모바일에서 확대 더 잘되게").
+// 지금: 폰 약 16배 · 2560 PC 약 6배. 예전보다 덜 확대되는 화면은 없다(VW/8 과 작은 쪽)
+const MAXS=13;
+function updMinW(){const r=svg.getBoundingClientRect();
+  if(r.width&&r.height)MINW=Math.min(VW/8,Math.min(r.width,r.height*AR)/MAXS);}
+let suppressClickUntil=0, lastTouchT=0;   // 끌기·핀치 직후 손을 뗄 때 딸려 오는 클릭 막기 · 마지막 터치 시각(dblclick 겹침 막기)
 function mapT(){const r=svg.getBoundingClientRect();
   const s=Math.min(r.width/vb.w,r.height/vb.h)||1;         // meet 스케일(px/world)
   return{s:s,ox:(r.width-vb.w*s)/2,oy:(r.height-vb.h*s)/2,rw:r.width,rh:r.height};}
@@ -1990,15 +2008,27 @@ function repositionOpen(){const r=svg.getBoundingClientRect();
 const REFW=531.6;                       // 기준 뷰박스 폭(서울 기본 뷰) — 이때 배율 1
 let _lastK=0;
 const FAR_K=0.62;      // 이보다 넓게 보면 뱃지 대신 점 (기본 서울 뷰 k=1.0 → 점)
+// 뱃지·글자의 화면 크기는 '지도 폭'에 비례한다 — 412px 폰에선 뱃지 글자가 약 8px 이라 읽기 어려웠고,
+// 확대해도 그대로였다(12/14 동진매니저님 "모바일에서 확대 더 잘되게"). 그래서
+//   ① 화면 크기가 MINF 배 아래로는 안 내려가게 받치고(폰 약 1.5배) ② 확대할수록 조금씩(최대 1.35배) 키운다.
+// 지도가 큰 PC(2560 — 이미 약 2배)는 예전 그대로다.
+const MINF=1.15;
+let BOOST=1;
+function baseF(){const t=mapT();return t.s*vb.w/REFW;}   // 배율 1(서울 기본 화면)일 때 지도 1칸이 화면 몇 px 인가
 function rescale(){
   const k=vb.w/REFW;
-  svg.classList.toggle('far', k>FAR_K);
-  // 움직이는 동안은 0.02(≈2%) 단위로만 반영한다. 사람 눈엔 차이가 안 보이는데
-  // 매 프레임 500개가 넘는 요소를 다시 쓰는 비용은 그대로 든다.
+  const grow=k<1?Math.min(1.35,1+0.15*Math.log2(1/k)):1;
+  BOOST=Math.max(1,MINF*grow/(baseF()||1));
+  const kb=k*BOOST;
+  // 점↔뱃지 경계에서 왔다 갔다 깜빡이지 않게 5% 여유(팀원 검토 12/14)
+  const far=svg.classList.contains('far');
+  svg.classList.toggle('far', far?kb>FAR_K*0.95:kb>FAR_K*1.05);
+  // 움직이는 동안은 약 2% 단위로만 반영한다. 사람 눈엔 차이가 안 보이는데
+  // 매 프레임 500개가 넘는 요소를 다시 쓰는 비용은 그대로 든다. (확대 범위가 넓어져 비율로 잰다)
   const step=raf?0.02:0.004;
-  if(Math.abs(k-_lastK)<step)return;
-  _lastK=k;
-  const kk=k.toFixed(3);
+  if(_lastK&&Math.abs(kb/_lastK-1)<step)return;
+  _lastK=kb;
+  const kk=kb.toFixed(4);
   for(const g of scaleEls){
     g.setAttribute('transform','translate('+g.dataset.x+','+g.dataset.y+') scale('+kk+')');}
   svg.style.setProperty('--k',kk);         // 선 굵기 등 CSS에서 쓰는 값
@@ -2013,7 +2043,85 @@ function focusZone(z){
   for(const i in mk){
     const p=P[i]; if(p)mk[i].classList.toggle('off',!zoneOk(p,f));}
 }
-function draw(){svg.setAttribute('viewBox',vb.x+' '+vb.y+' '+vb.w+' '+vb.h);rescale();repositionOpen();}
+// ── 역 이름 (12/14 동진매니저님 "역 이름 클릭 안 해도 나오게") ──
+// 이름표는 역 점·구 이름 위, 물건 뱃지 아래 한 겹(.stlayer)에 둔다(역 점 그룹 안에 두면 뒤에 그린 다른 역 점이
+// 이름을 덮었다). 확대해도 화면 크기가 같게 역 점과 같은 배율을 받는다. 어느 역 이름을 보일지는 지도가 멈춘 뒤 한 번만
+// 계산한다(움직이는 동안 매 프레임 388개를 다시 재면 폰이 버벅인다 — 팀원 검토 12/14).
+// 순서: (노선 강조 중이면 그 노선 역) → 환승역 → 물건 가까운 역 → 나머지. 점수 뱃지·구 이름·먼저 놓인 이름과
+// 겹치면 오른쪽 → 왼쪽 → 위 → 아래 자리를 차례로 보고, 다 막히면 그 역은 이름을 숨긴다(뱃지가 늘 먼저).
+// 멀리 볼수록 큰 환승역만 후보로 둔다(서울 전체가 보이는 배율이거나 이웃 역이 화면에서 18px 보다 가까우면 환승역만,
+// 10px 보다 가까우면 3개 노선 역만).
+var STL=[], _plTimer=0;
+(function(){
+  const NS='http://www.w3.org/2000/svg';
+  const layer=document.createElementNS(NS,'g'); layer.setAttribute('class','stlayer');
+  svg.insertBefore(layer,svg.querySelector('.mk'));
+  svg.querySelectorAll('.stg').forEach(g=>{
+    const c=g.querySelector('.st'); if(!c)return;
+    const nl=(c.dataset.lines||'').split(',').filter(Boolean).length;
+    const lg=document.createElementNS(NS,'g'); lg.setAttribute('class','stlg');
+    lg.dataset.x=g.dataset.x; lg.dataset.y=g.dataset.y; lg.setAttribute('transform',g.getAttribute('transform')||'');
+    const t=document.createElementNS(NS,'text'); t.setAttribute('class','stl'+(nl>1?' x':'')); t.textContent=c.dataset.name;
+    lg.appendChild(t); layer.appendChild(lg); scaleEls.push(lg); c._lg=lg;
+    const x=+g.dataset.x, y=+g.dataset.y;
+    let near=0; for(const p of P){const dx=p.x-x,dy=p.y-y; if(dx*dx+dy*dy<256){near=1;break;}}   // 16칸(약 1.2km) 안에 물건
+    STL.push({lg:lg,t:t,x:x,y:y,name:c.dataset.name,nl:nl,near:near,w:c.dataset.name.length,pos:-1});
+  });
+  STL.sort((a,b)=>(b.nl-a.nl)||(b.near-a.near)||(a.name<b.name?-1:a.name>b.name?1:0));
+  measureSTL();
+})();
+function measureSTL(){   // 이름 폭(글자 크기 1 기준). 웹글꼴이 늦게 오면 다시 잰다
+  try{const cx=document.createElement('canvas').getContext('2d');
+    cx.font='700 100px '+getComputedStyle(svg).fontFamily;
+    STL.forEach(s=>{s.w=cx.measureText(s.name).width/100;});}catch(_){}}
+if(document.fonts&&document.fonts.ready)document.fonts.ready.then(()=>{measureSTL();schedLabels();});
+function schedLabels(){clearTimeout(_plTimer);_plTimer=setTimeout(placeLabels,raf?220:120);}
+function placeLabels(){
+  if(raf||touchPan||tPrev||drag){schedLabels();return;}          // 아직 움직이는 중
+  const R=svg.getBoundingClientRect(); if(!R.width||!R.height)return;
+  const t=mapT(), g=(_lastK||1)*t.s;                               // 역 그룹 안 1칸 = 화면 g px
+  const fs=Math.max(11,Math.min(14,6.5*baseF()*BOOST));           // 이름 글자(화면 px): 폰 11 · 2560 PC 약 13.5
+  svg.style.setProperty('--stlfs',(fs/g).toFixed(3)+'px');
+  const rd=2.6*g, o=rd+3, sp=13*t.s;                               // 역 점 반지름 · 이름까지 띄움 · 이웃 역(약 1km) 간격(px)
+  // 서울이 한 화면에 다 들어오는 정도(배율 1.4배 미만)에선 환승역만 — 큰 PC 화면에서 388개가 다 뜨면 뱃지가 묻힌다.
+  const minNl=sp<10?3:(sp<18||vb.w/REFW>0.7)?2:1;
+  const hl=svg.classList.contains('hl');
+  const CELL=48, grid=new Map();
+  function cells(b,f){const x0=Math.floor(b[0]/CELL),x1=Math.floor(b[2]/CELL),y0=Math.floor(b[1]/CELL),y1=Math.floor(b[3]/CELL);
+    for(let i=x0;i<=x1;i++)for(let j=y0;j<=y1;j++)if(f(i+','+j))return true;return false;}
+  function add(b){cells(b,k=>{(grid.get(k)||grid.set(k,[]).get(k)).push(b);return false;});}
+  function hit(b){return cells(b,k=>{const a=grid.get(k);if(!a)return false;
+    for(const q of a)if(b[0]<q[2]&&b[2]>q[0]&&b[1]<q[3]&&b[3]>q[1])return true;return false;});}
+  for(const i in mk){const el=mk[i]; if(el.style.display==='none')continue;   // 보이는 뱃지·점 = 장애물
+    const bg=el.querySelector('.bg'), pin=el.querySelector('.pin');
+    const tg=(bg&&getComputedStyle(bg).display!=='none')?bg:(pin&&getComputedStyle(pin).display!=='none')?pin:el;
+    const b=tg.getBoundingClientRect(); if(!b.width)continue;
+    add([b.left-R.left-1,b.top-R.top-1,b.right-R.left+1,b.bottom-R.top+1]);}
+  svg.querySelectorAll('.lblg text').forEach(el=>{const b=el.getBoundingClientRect(); if(b.width)
+    add([b.left-R.left,b.top-R.top,b.right-R.left,b.bottom-R.top]);});
+  document.querySelectorAll('.mapwrap .zoomctl,#lgbtn').forEach(el=>{const b=el.getBoundingClientRect(); if(b.width)   // 지도 위 단추 밑엔 안 둔다
+    add([b.left-R.left-4,b.top-R.top-4,b.right-R.left+4,b.bottom-R.top+4]);});
+  const order=hl?STL.filter(s=>s.lg.classList.contains('hot')).concat(STL.filter(s=>!s.lg.classList.contains('hot'))):STL;
+  for(const s of order){
+    let pos=-1;
+    if(s.nl>=minNl||(hl&&s.lg.classList.contains('hot'))){
+      const a=toScreen(s.x,s.y), sx=a[0], sy=a[1], W=s.w*fs, H=fs;
+      if(sx>-60&&sx<t.rw+60&&sy>-30&&sy<t.rh+30){
+        const box=[[sx+o,sy-H/2,sx+o+W,sy+H/2],[sx-o-W,sy-H/2,sx-o,sy+H/2],[sx-W/2,sy-o-H,sx+W/2,sy-o],[sx-W/2,sy+o,sx+W/2,sy+o+H]];
+        for(let q=0;q<4;q++){const b=box[q];
+          if(b[0]<2||b[2]>t.rw-2||b[1]<2||b[3]>t.rh-2)continue;      // 지도 밖으로 잘리면 X
+          if(hit([b[0]-3,b[1]-3,b[2]+3,b[3]+3]))continue;
+          pos=q; add(b); break;}
+      }
+    }
+    if(pos<0){if(s.pos>=0){s.t.classList.remove('on');s.pos=-1;}continue;}
+    const u=o/g, base=0.36*fs/g;                                   // 글자 세로 가운데(기준선을 조금 아래로)
+    const xy=pos===0?[u,base,'start']:pos===1?[-u,base,'end']:pos===2?[0,-u-0.22*fs/g,'middle']:[0,u+0.8*fs/g,'middle'];
+    s.t.setAttribute('x',xy[0].toFixed(2));s.t.setAttribute('y',xy[1].toFixed(2));s.t.setAttribute('text-anchor',xy[2]);
+    if(s.pos<0)s.t.classList.add('on'); s.pos=pos;
+  }
+}
+function draw(){svg.setAttribute('viewBox',vb.x+' '+vb.y+' '+vb.w+' '+vb.h);rescale();repositionOpen();schedLabels();}
 function clampBox(o){o.w=Math.max(MINW,Math.min(maxW,o.w));o.h=o.w/AR;   // 크기 범위 + 중심을 서울 안에
   const cx=Math.max(0,Math.min(VW,o.x+o.w/2)),cy=Math.max(0,Math.min(VH,o.y+o.h/2));
   o.x=cx-o.w/2;o.y=cy-o.h/2;return o;}
@@ -2041,6 +2149,14 @@ function zoomAt(sx,sy,f,anim){const t=mapT();                    // sx,sy=화면
   const o=clampBox({x:wx-(sx-nox)/ns,y:wy-(sy-noy)/ns,w:nw,h:nh});
   if(anim){vt.x=o.x;vt.y=o.y;vt.w=o.w;vt.h=o.h;animate();}
   else{vb.x=vt.x=o.x;vb.y=vt.y=o.y;vb.w=vt.w=o.w;vb.h=vt.h=o.h;draw();}}
+// 핀치: 직전 두 손가락 가운데(sx0,sy0) 밑에 있던 지점을 지금 가운데(sx1,sy1)로 옮기면서 f 배로.
+// (예전 zoomAt 은 지금 가운데만 붙잡아, 벌리면서 옮기면 지도가 손가락을 안 따라왔다)
+function pinchMove(sx0,sy0,sx1,sy1,f){const t=mapT();
+  const wx=vb.x+(sx0-t.ox)/t.s,wy=vb.y+(sy0-t.oy)/t.s;
+  const nw=Math.max(MINW,Math.min(maxW,vb.w*f)),nh=nw/AR;
+  const ns=Math.min(t.rw/nw,t.rh/nh)||1,nox=(t.rw-nw*ns)/2,noy=(t.rh-nh*ns)/2;
+  const o=clampBox({x:wx-(sx1-nox)/ns,y:wy-(sy1-noy)/ns,w:nw,h:nh});
+  vb.x=vt.x=o.x;vb.y=vt.y=o.y;vb.w=vt.w=o.w;vb.h=vt.h=o.h;draw();}
 function ensureVisible(i){          // 마커가 화면 가장자리(12% 띠)나 밖이면 그 지점을 중앙으로 팬
   const p=P[i]; if(!p)return;
   const mx=vt.x+vt.w*0.12, Mx=vt.x+vt.w*0.88, my=vt.y+vt.h*0.12, My=vt.y+vt.h*0.88;
@@ -2053,7 +2169,8 @@ function fitAll(anim){const o=clampBox(contentBox());
 function relXY(e){const r=svg.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top];}
 svg.addEventListener('wheel',e=>{e.preventDefault();const[sx,sy]=relXY(e);
   const d=Math.max(-130,Math.min(130,e.deltaY));zoomAt(sx,sy,Math.exp(d*0.0018),true);},{passive:false});
-svg.addEventListener('dblclick',e=>{if(e.target.closest('.mk')||e.target.closest('.st')||e.target.closest('.hit'))return;
+svg.addEventListener('dblclick',e=>{if(Date.now()-lastTouchT<1000)return;   // 폰 두 번 톡은 아래 touch 쪽이 맡는다(같이 돌면 4배)
+  if(e.target.closest('.mk')||e.target.closest('.st')||e.target.closest('.hit'))return;
   e.preventDefault();const[sx,sy]=relXY(e);zoomAt(sx,sy,0.5,true);});
 ['gesturestart','gesturechange','gestureend'].forEach(g=>svg.addEventListener(g,e=>e.preventDefault()));  // iOS 페이지핀치 차단→지도줌 활성
 let drag=false,dragged=false,last=null;
@@ -2084,27 +2201,51 @@ function endPt(e){if(e.pointerType==='touch')return;if(!pts.has(e.pointerId))ret
     if(Math.abs(vx)>0.6||Math.abs(vy)>0.6){momentum=true;animate();}}}}
 svg.addEventListener('pointerup',endPt);svg.addEventListener('pointercancel',endPt);
 // 터치 전용(모든 모바일 브라우저에서 멀티터치 안정): 1지=팬, 2지=핀치
+// 12/14 동진매니저님 "모바일에서 확대 더 잘되게":
+// · 뱃지·역·노선 위에서 시작해도 끌면 지도가 움직인다(예전엔 그 위에서 시작한 끌기는 통째로 무시됐다 — 노선 터치
+//   영역이 9px 이라 서울 곳곳에서 '지도가 안 움직였다'). 6px 넘게 움직여야 끌기로 보고, 그 전엔 아무것도 막지 않아
+//   '톡'은 그대로 클릭(카드 열기·역 이름)이 된다.
+// · 두 손가락 확대는 손가락 사이 지점을 붙잡고 따라온다(pinchMove).
+// · 빈 곳 두 번 톡 = 2배 확대 · 두 손가락 톡 = 2배 축소(지도 앱들과 같은 손짓). 뱃지 위 두 번 톡은 확대 안 함.
+let tStart=null, tMoved=false, lastTap=null, twoStart=null;
+const TAP_SLOP=6;
 function tState(e){const a=e.touches[0],b=e.touches[1];const dx=a.clientX-b.clientX,dy=a.clientY-b.clientY;
   return{d:Math.hypot(dx,dy)||1,mx:(a.clientX+b.clientX)/2,my:(a.clientY+b.clientY)/2};}
-svg.addEventListener('touchstart',e=>{
-  if(e.target.closest('.mk')||e.target.closest('.st')||e.target.closest('.hit'))return;
+svg.addEventListener('touchstart',e=>{lastTouchT=Date.now();
   momentum=false;if(raf){cancelAnimationFrame(raf);raf=0;}vt.x=vb.x;vt.y=vb.y;vt.w=vb.w;vt.h=vb.h;
-  if(e.touches.length===1){touchPan=true;dragged=false;tlast={x:e.touches[0].clientX,y:e.touches[0].clientY};vx=vy=0;}
-  else if(e.touches.length>=2){touchPan=false;tPrev=tState(e);}},{passive:false});
-svg.addEventListener('touchmove',e=>{
+  if(e.touches.length===1){updMinW();touchPan=true;tMoved=false;dragged=false;twoStart=null;
+    const x=e.touches[0].clientX,y=e.touches[0].clientY;
+    tStart={x:x,y:y,t:Date.now(),on:!!(e.target.closest('.mk')||e.target.closest('.st'))};tlast={x:x,y:y};vx=vy=0;}
+  else if(e.touches.length>=2){touchPan=false;tPrev=tState(e);dragged=true;
+    twoStart=e.touches.length===2?{t:Date.now(),d:tPrev.d,mx:tPrev.mx,my:tPrev.my}:null;}},{passive:false});
+svg.addEventListener('touchmove',e=>{lastTouchT=Date.now();
   if(e.touches.length>=2){e.preventDefault();const t=tState(e),r=svg.getBoundingClientRect();
-    if(tPrev)zoomAt(t.mx-r.left,t.my-r.top,tPrev.d/t.d,false);tPrev=t;dragged=true;return;}
-  if(!touchPan)return;e.preventDefault();
-  const s=mapT().s,mvx=e.touches[0].clientX-tlast.x,mvy=e.touches[0].clientY-tlast.y;
-  if(Math.abs(mvx)+Math.abs(mvy)>2)dragged=true;
+    if(tPrev)pinchMove(tPrev.mx-r.left,tPrev.my-r.top,t.mx-r.left,t.my-r.top,tPrev.d/t.d);
+    if(twoStart&&(Math.abs(t.d-twoStart.d)>12||Math.hypot(t.mx-twoStart.mx,t.my-twoStart.my)>12))twoStart=null;
+    tPrev=t;return;}
+  if(!touchPan||!tlast||!tStart)return;
+  const cx=e.touches[0].clientX,cy=e.touches[0].clientY;
+  if(!tMoved){if(Math.hypot(cx-tStart.x,cy-tStart.y)<TAP_SLOP)return;tMoved=true;dragged=true;twoStart=null;}
+  e.preventDefault();
+  const s=mapT().s,mvx=cx-tlast.x,mvy=cy-tlast.y;
   const dwx=-mvx/s,dwy=-mvy/s;
-  vb.x+=dwx;vb.y+=dwy;clampBox(vb);vt.x=vb.x;vt.y=vb.y;vx=dwx;vy=dwy;tlast={x:e.touches[0].clientX,y:e.touches[0].clientY};draw();},{passive:false});
-function tEnd(e){
-  if(e.touches.length===0){tPrev=null;
-    if(touchPan){touchPan=false;vx=Math.max(-45,Math.min(45,vx));vy=Math.max(-45,Math.min(45,vy));
-      if(Math.abs(vx)>0.6||Math.abs(vy)>0.6){momentum=true;animate();}}}
-  else if(e.touches.length===1){tPrev=null;touchPan=true;dragged=true;
-    tlast={x:e.touches[0].clientX,y:e.touches[0].clientY};vx=vy=0;}}
+  vb.x+=dwx;vb.y+=dwy;clampBox(vb);vt.x=vb.x;vt.y=vb.y;vx=dwx;vy=dwy;tlast={x:cx,y:cy};draw();},{passive:false});
+function tEnd(e){lastTouchT=Date.now();
+  if(e.touches.length===0){const now=Date.now(), r=svg.getBoundingClientRect();
+    if(twoStart&&!tMoved&&now-twoStart.t<350){                       // 두 손가락 톡 → 축소
+      zoomAt(twoStart.mx-r.left,twoStart.my-r.top,2,true);suppressClickUntil=now+450;}
+    else if(touchPan&&tMoved){vx=Math.max(-45,Math.min(45,vx));vy=Math.max(-45,Math.min(45,vy));
+      if(Math.abs(vx)>0.6||Math.abs(vy)>0.6){momentum=true;animate();}suppressClickUntil=now+450;}
+    else if(touchPan&&tStart&&!tStart.on&&!dragged&&now-tStart.t<300){   // 빈 곳 톡
+      if(lastTap&&now-lastTap.t<330&&Math.hypot(tStart.x-lastTap.x,tStart.y-lastTap.y)<30){
+        zoomAt(tStart.x-r.left,tStart.y-r.top,0.5,true);lastTap=null;}    // 두 번 톡 → 확대
+      else lastTap={x:tStart.x,y:tStart.y,t:now};}
+    else if(dragged)suppressClickUntil=now+450;                         // 두 손가락 확대가 끝남
+    touchPan=false;tPrev=null;twoStart=null;tStart=null;tMoved=false;schedLabels();}
+  else if(e.touches.length===1){        // 두 손가락 중 하나만 뗌 → 남은 손가락으로 이어서(6px 넘게 움직여야 끌기 — 튀지 않게)
+    tPrev=null;touchPan=true;tMoved=false;
+    const x=e.touches[0].clientX,y=e.touches[0].clientY;
+    tStart={x:x,y:y,t:Date.now(),on:true};tlast={x:x,y:y};vx=vy=0;}}
 svg.addEventListener('touchend',tEnd);svg.addEventListener('touchcancel',tEnd);
 const _zi=document.getElementById('zin'),_zo=document.getElementById('zout'),_zr=document.getElementById('zreset');
 function btnZoom(f){const r=svg.getBoundingClientRect();zoomAt(r.width/2,r.height/2,f,true);}
@@ -2132,31 +2273,35 @@ function zoneBox(z){const b=zoneRect(z); if(!b)return null;
   return clampBox({x:b[0]+b[2]/2-w/2, y:b[1]+b[3]/2-h/2, w:w, h:h});}
 function initView(){if(_inited)return;const r=svg.getBoundingClientRect();if(!r.width||!r.height)return;
   _inited=true;
-  maxW=VW;
+  maxW=VW;updMinW();
   const o=zoneBox(ZINIT);              // 처음 지역(기본 서울, ?zone= 이 있으면 그쪽)
   if(o){vb.x=vt.x=o.x;vb.y=vt.y=o.y;vb.w=vt.w=o.w;vb.h=vt.h=o.h;draw();focusZone(ZINIT);}
   else if(innerWidth<760){maxW=Math.max(contentBox().w,VW*0.5);fitAll(false);}
   else draw();}
 function onResize(){if(!_inited){initView();return;}
-  clampBox(vb);vt.x=vb.x;vt.y=vb.y;vt.w=vb.w;vt.h=vb.h;draw();}            // 레터박스는 meet가 자동 재적합, 재클램프만
+  updMinW();clampBox(vb);vt.x=vb.x;vt.y=vb.y;vt.w=vb.w;vt.h=vb.h;draw();}            // 레터박스는 meet가 자동 재적합, 재클램프만
 window.addEventListener('resize',onResize);
 window.addEventListener('orientationchange',()=>setTimeout(onResize,60));
 initView();requestAnimationFrame(initView);window.addEventListener('load',initView);
+// 폰 아래 목록 시트를 올리고 내리면 지도 칸 크기만 바뀐다(창 크기는 그대로) → 뱃지 크기·역 이름 자리를 다시
+if(window.ResizeObserver)new ResizeObserver(()=>{if(_inited)onResize();}).observe(svg);
 
 // ── 지하철 노선/역 하이라이트 ──
 function hiLines(refs){
   svg.classList.add('hl');
   lines.forEach(p=>p.classList.toggle('hot', refs.includes(p.dataset.ref)));
   sts.forEach(s=>{const on=s.dataset.lines.split(',').some(l=>refs.includes(l));
-    s.classList.toggle('hot',on);
+    s.classList.toggle('hot',on);if(s._lg)s._lg.classList.toggle('hot',on);
     s.style.stroke=on?COL[refs.find(r=>s.dataset.lines.split(',').includes(r))]:'';});
+  schedLabels();
 }
 function reset(){svg.classList.remove('hl');lines.forEach(p=>p.classList.remove('hot'));
-  sts.forEach(s=>{s.classList.remove('hot','sel');s.style.stroke='';});stname.style.display='none';selSt=null;}
+  sts.forEach(s=>{s.classList.remove('hot','sel');if(s._lg)s._lg.classList.remove('hot');s.style.stroke='';});stname.style.display='none';selSt=null;
+  schedLabels();}
 svg.querySelectorAll('.hit').forEach(h=>{
   h.addEventListener('mouseenter',()=>{if(!selSt)hiLines([h.dataset.ref]);});
   h.addEventListener('mouseleave',()=>{if(!selSt)reset();});});
-sts.forEach(s=>s.addEventListener('click',e=>{e.stopPropagation();
+sts.forEach(s=>s.addEventListener('click',e=>{e.stopPropagation();if(Date.now()<suppressClickUntil)return;
   const refs=s.dataset.lines.split(',');reset();hiLines(refs);s.classList.add('sel');selSt=s;
   stname.innerHTML=s.dataset.name+refs.map(r=>'<small>'+lineName(r)+'</small>').join('');
   const [sx,sy]=toScreen(+s.dataset.x,+s.dataset.y);
@@ -2342,7 +2487,7 @@ function focus(i){const p=P[i], el=mk[i]; curI=i;
   if(cel){cel.classList.add('sel');cel.scrollIntoView({block:'nearest',behavior:'smooth'});selCard=cel;}
   if(PCW()&&dsheet.classList.contains('open'))openSheet(i);   // 도킹 시트가 열려 있으면 내용만 갱신
 }
-svg.querySelectorAll('.mk').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();focus(+el.dataset.i);}));
+svg.querySelectorAll('.mk').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();if(Date.now()<suppressClickUntil)return;focus(+el.dataset.i);}));
 function closeCard(){card.style.display='none';if(tail)tail.style.display='none';curI=null;
   if(PCW()&&dsheet.classList.contains('open'))closeSheet();
   if(cur){cur.classList.remove('on');restoreOrder();cur=null;}
@@ -2436,6 +2581,7 @@ function applyF(){let n=0;
     if(mk[i])mk[i].style.display=ok?'':'none';
     cardEl[i].style.display=ok?'':'none';
     if(ok)n++;});
+  schedLabels();
   fcount.textContent=n+'건';
   const _sl=document.getElementById('sheetlbl'); if(_sl)_sl.innerHTML='매물 <span>'+n+'건</span>';
   const _sb=document.getElementById('fsApply'); if(_sb)_sb.textContent=n+'건 보기';
